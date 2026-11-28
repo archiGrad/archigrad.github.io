@@ -329,13 +329,13 @@ const textureCache = {};
 const pendingLoads = {};
 const stackMaterialCache = {};
 const lodAvailable = {};
-const LOD_COUNT = 3;
+let LOD_COUNT = 3;
 
 function ssBase(ssArray) { return ssArray[0].replace('_lod0', ''); }
 
 function seededRandom(seed) {
     let state = seed;
-    state = (state * 1664525 + 1013904223) % 4294967296;
+    state = ((state * 1664525 + 1013904223) % 4294967296 + 4294967296) % 4294967296;
     return state / 4294967296;
 }
 
@@ -657,7 +657,7 @@ function createAnimInstancedMaterial(ssArray, frameMapTex, frameMapWidth) {
             varying vec2 vUv;
             varying float vOpacity;
             void main() {
-                float frame = mod(floor((time + phaseOffset) / gifDuration), frameMapLength);
+                float frame = gifDuration > 0.0 ? mod(floor((time + phaseOffset) / gifDuration), frameMapLength) : 0.0;
                 float texIdx = frameMapOffset + frame;
                 float tx = (mod(texIdx, frameMapWidth) + 0.5) / frameMapWidth;
                 float ty = (floor(texIdx / frameMapWidth) + 0.5) / 1.0;
@@ -703,6 +703,7 @@ fetch('data.json')
         const db = d.database;
         dataTree = d.tree;
         spriteConfig = d.sprite_config;
+        LOD_COUNT = (spriteConfig.lod_viewheight_thresholds || [20, 40]).length + 1;
         window.folderAnnotations = d.folder_annotations || {};
 
         function hydrate(node) {
@@ -1113,12 +1114,12 @@ function createSpritesheetBg(container, images, SS, scene, renderer, opacity, cr
     }
     ssKeys.forEach(key => {
         const img = document.createElement('img');
-        img.src = key + '_lod2.webp';
+        img.src = key + '_lod' + (LOD_COUNT - 1) + '.webp';
         img.className = 'ss-bg-img';
         img.dataset.ssKey = key;
-        img._lod = 2;
+        img._lod = LOD_COUNT - 1;
         wrap.appendChild(img);
-        [1, 0].forEach(lod => {
+        Array.from({ length: LOD_COUNT - 1 }, (_, i) => LOD_COUNT - 2 - i).forEach(lod => {
             const pre = new Image();
             pre.onload = () => { if (img._lod > lod) { img.src = pre.src; img._lod = lod; } };
             pre.src = key + '_lod' + lod + '.webp';
@@ -1312,7 +1313,7 @@ function createSpritesheetBg(container, images, SS, scene, renderer, opacity, cr
             let i;
             if (obj._animInstances && (i = obj._animInstances.findIndex(a => a.imgData.path === path)) >= 0) {
                 const inst = obj._animInstances[i], img = inst.imgData, sz = img.sz, spr = Math.floor(SS / sz);
-                const frame = Math.floor((lastTime + (inst.phase || 0)) / img.gd) % img.fm.length;
+                const frame = img.gd > 0 ? Math.floor((lastTime + (inst.phase || 0)) / img.gd) % img.fm.length : 0;
                 const idx = img.fm[frame];
                 const _v = new THREE.Vector3();
                 obj.getMatrixAt(i, _tmpMat4);
@@ -1391,7 +1392,7 @@ function createSpritesheetBg(container, images, SS, scene, renderer, opacity, cr
                     const imgData = inst.imgData;
                     const sz = imgData.sz;
                     const spr = Math.floor(SS / sz);
-                    const frame = Math.floor((time + (inst.phase || 0)) / imgData.gd) % imgData.fm.length;
+                    const frame = imgData.gd > 0 ? Math.floor((time + (inst.phase || 0)) / imgData.gd) % imgData.fm.length : 0;
                     const idx = imgData.fm[frame];
                     slot = { key, px: (idx % spr) * sz, py: Math.floor(idx / spr) * sz, pw: sz, ph: sz };
                     currentAnim = { key, sz, spr, gd: imgData.gd, fm: imgData.fm, phase: inst.phase || 0 };
@@ -1477,7 +1478,7 @@ function createSpritesheetBg(container, images, SS, scene, renderer, opacity, cr
         }
         if (pinnedAnim && ((preview && preview.style.display !== 'none') || pinnedInfo)) {
             const a = pinnedAnim;
-            const frame = Math.floor((time + (a.phase || 0)) / a.gd) % a.fm.length;
+            const frame = a.gd > 0 ? Math.floor((time + (a.phase || 0)) / a.gd) % a.fm.length : 0;
             const idx = a.fm[frame];
             if (pinnedInfo && pinnedInfo.anim && pinnedInfo.frame !== frame) {
                 pinnedInfo.frame = frame;
@@ -2668,10 +2669,11 @@ const updateCount = () => {
         });
         const uniqueSSArrays = [...allSSArrays].map(s => JSON.parse(s));
         const waitFrame = () => new Promise(r => requestAnimationFrame(r));
-        const lod0Paths = uniqueSSArrays.map(ss => ss[0]);
-        for (const p of lod0Paths) {
-            await loadSpritesheet(p);
-            await waitFrame();
+        for (let l = LOD_COUNT - 3; l >= 0; l--) {
+            for (const ss of uniqueSSArrays) {
+                await loadSpritesheet(ss[l]);
+                await waitFrame();
+            }
         }
     });
 
@@ -2752,7 +2754,9 @@ const updateCount = () => {
 
         if (frameCount % 15 === 0) {
             const viewHeight = (camera.top - camera.bottom) / camera.zoom;
-            const targetLod = viewHeight < spriteConfig.lod_viewheight_thresholds[0] ? 0 : viewHeight < spriteConfig.lod_viewheight_thresholds[1] ? 1 : 2;
+            const th = spriteConfig.lod_viewheight_thresholds;
+            let targetLod = th.findIndex((t) => viewHeight < t);
+            if (targetLod < 0) targetLod = th.length;
             for (const mat of sceneMaterials) {
                 if (!mat._ssArray) continue;
                 const best = mine(getBestLod(mat._ssArray, targetLod));
